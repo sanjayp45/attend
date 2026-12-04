@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skydome Attendance Admin</title>
+<style>
+  :root { --bg:#f4f6f8; --card:#fff; --ink:#1b2430; --muted:#6b7684; --line:#dde2e8; --brand:#0b5fa5; --ok:#1a7f45; --bad:#c0392b; --warn:#b7791f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--brand); color:#fff; padding:12px 20px; display:flex; align-items:center; gap:16px; }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  header button { background:rgba(255,255,255,.18); color:#fff; border:0; padding:6px 12px; border-radius:6px; cursor:pointer; }
+  nav { display:flex; gap:4px; padding:10px 20px 0; flex-wrap:wrap; }
+  nav button { background:none; border:0; padding:8px 14px; cursor:pointer; border-radius:6px 6px 0 0; color:var(--muted); font-size:14px; }
+  nav button.on { background:var(--card); color:var(--brand); font-weight:600; }
+  main { background:var(--card); margin:0 20px 20px; padding:18px; border-radius:0 8px 8px 8px; min-height:60vh; }
+  header img.logo { height:34px; display:block; }
+  .login { max-width:340px; margin:10vh auto; background:var(--card); border-radius:10px; box-shadow:0 2px 14px rgba(0,0,0,.08); overflow:hidden; }
+  .login .banner { background:var(--brand); padding:26px 20px; text-align:center; }
+  .login .banner img { width:210px; max-width:80%; display:inline-block; }
+  .login .body { padding:6px 24px 24px; }
+  .login h2 { margin:16px 0 0; font-size:18px; }
+  .printhead img { height:44px; margin-bottom:6px; }
+  label { display:block; font-size:12px; color:var(--muted); margin:10px 0 3px; }
+  input, select { padding:7px 9px; border:1px solid var(--line); border-radius:6px; font:inherit; width:100%; background:#fff; }
+  .filters { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; margin-bottom:14px; }
+  .filters > div { min-width:130px; }
+  button.btn { background:var(--brand); color:#fff; border:0; padding:8px 14px; border-radius:6px; cursor:pointer; font:inherit; }
+  button.btn.sec { background:#e9edf1; color:var(--ink); }
+  button.btn.red { background:var(--bad); }
+  button.btn.green { background:var(--ok); }
+  button.sm { padding:4px 9px; font-size:12px; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.03em; background:#fafbfc; }
+  .tag { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  .IN, .approved { background:#e0f4e8; color:var(--ok); }
+  .OUT { background:#fdeaea; color:var(--bad); }
+  .pending { background:#fff3d6; color:var(--warn); }
+  .off { background:#eceff3; color:var(--muted); }
+  .muted { color:var(--muted); }
+  .err { color:var(--bad); margin-top:8px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; margin-bottom:14px; }
+  .row > div { min-width:150px; flex:1; }
+  .printhead { display:none; }
+  .scroll { overflow-x:auto; }
+  @media print {
+    header, nav, .filters, .noprint, .login { display:none !important; }
+    body { background:#fff; font-size:11px; }
+    main { margin:0; padding:0; box-shadow:none; }
+    .printhead { display:block; margin-bottom:10px; }
+    .printhead h2 { margin:0 0 2px; }
+    th { background:#eee !important; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+    tr { page-break-inside:avoid; }
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const $app = document.getElementById('app');
+let TZ = 'Asia/Kolkata', ME = null, TAB = 'attendance';
+let STAFF = [], SITES = [];
+async function loadLists() {
+  STAFF = await api('/api/admin/staff');
+  const s = await api('/api/admin/sites');
+  SITES = [...s.sites.map((x) => x.name), ...s.unlisted.map((x) => x.name)].sort((a, b) => a.localeCompare(b));
+}
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const fmtTime = (iso) => iso ? new Date(iso).toLocaleTimeString('en-GB', { timeZone: TZ }) : '';
+const fmtDateTime = (iso) => iso ? new Date(iso).toLocaleString('en-GB', { timeZone: TZ }) : '';
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ });
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  if (r.status === 401 && !path.includes('/login')) { ME = null; renderLogin(); throw new Error('Not logged in'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+// ---------- login ----------
+function renderLogin(msg) {
+  $app.innerHTML = `<form class="login" id="lf"><div class="banner"><img src="/logo-white.png" alt="Skydome Designs"></div><div class="body"><h2>Attendance Admin Login</h2>
+    <label>Username</label><input id="u" autocomplete="username" autofocus>
+    <label>Password</label><input id="p" type="password" autocomplete="current-password">
+    <p><button class="btn" style="width:100%">Log in</button></p><div class="err">${esc(msg || '')}</div></div></form>`;
+  document.getElementById('lf').onsubmit = async (e) => {
+    e.preventDefault();
+    try { const r = await api('/api/admin/login', { method: 'POST', body: { username: u.value, password: p.value } }); await boot(); }
+    catch (err) { renderLogin(err.message); }
+  };
+}
+
+// ---------- shell ----------
+const TABS = [['attendance','Attendance'],['daily','Daily summary'],['reports','Reports'],['staff','Staff'],['devices','Phones'],['sites','Sites'],['holidays','Holidays'],['settings','Settings']];
+function shell() {
+  $app.innerHTML = `<header><img class="logo" src="/logo-white.png" alt="Skydome Designs"><h1>Attendance</h1><span>${esc(ME)}</span><button id="lo">Log out</button></header>
+  <nav>${TABS.map(([k,l]) => `<button data-t="${k}" class="${k===TAB?'on':''}">${l}</button>`).join('')}</nav><main id="main"></main>`;
+  document.getElementById('lo').onclick = async () => { await api('/api/admin/logout', { method: 'POST' }); renderLogin(); };
+  document.querySelectorAll('nav button').forEach((b) => b.onclick = () => { TAB = b.dataset.t; shell(); });
+  ({ attendance: viewAttendance, daily: viewDaily, reports: viewReports, holidays: viewHolidays, staff: viewStaff, devices: viewDevices, sites: viewSites, settings: viewSettings })[TAB]();
+}
+const main = () => document.getElementById('main');
+
+// ---------- attendance + daily ----------
+function filterBar(withType) {
+  const d = today();
+  return `<div class="filters">
+    <div><label>From</label><input type="date" id="f_from" value="${d}"></div>
+    <div><label>To</label><input type="date" id="f_to" value="${d}"></div>
+    <div><label>Staff</label><select id="f_staff"><option value="">All staff</option>${STAFF.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></div>
+    <div><label>Site</label><input id="f_site" list="site_list" placeholder="All sites"><datalist id="site_list">${SITES.map((s) => `<option value="${esc(s)}">`).join('')}</datalist></div>
+    <button class="btn" id="f_go">Show</button>
+    <button class="btn sec" id="f_csv">Download CSV</button>
+    <button class="btn sec" id="f_print">Print</button></div>`;
+}
+function qs() {
+  const p = new URLSearchParams();
+  [['from','f_from'],['to','f_to'],['staff_id','f_staff'],['site','f_site']].forEach(([k,id]) => { const v = document.getElementById(id).value.trim(); if (v) p.set(k, v); });
+  return p;
+}
+function printHead(title) {
+  const staffSel = document.getElementById('f_staff');
+  const staffTxt = staffSel.value ? staffSel.options[staffSel.selectedIndex].text : 'All staff';
+  return `<div class="printhead"><img src="/logo-dark.png" alt="Skydome Designs"><h2>${title}</h2><div>${esc(f_from.value)} to ${esc(f_to.value)} &middot; ${esc(staffTxt)} &middot; ${esc(f_site.value || 'All sites')}<br>Printed ${esc(fmtDateTime(new Date().toISOString()))}</div></div>`;
+}
+
+const placeLink = (p) => p ? `<a href="https://www.google.com/maps?q=${p.lat},${p.lng}" target="_blank" rel="noopener">${esc(p.address || p.lat.toFixed(5) + ', ' + p.lng.toFixed(5))}</a>` : '';
+
+async function viewAttendance() {
+  await loadLists();
+  main().innerHTML = filterBar() + '<div id="out" class="scroll"></div>';
+  const load = async () => {
+    try {
+      const rows = await api('/api/admin/attendance?' + qs());
+      out.innerHTML = printHead('Attendance register') + `<div class="muted noprint" style="margin-bottom:6px">${rows.length} record(s)</div>
+      <table><tr><th>Date</th><th>Time</th><th>Name</th><th>Code</th><th>Type</th><th>Site</th><th>Remarks</th><th>Location</th></tr>
+      ${rows.map((r) => `<tr><td>${esc(r.local_date)}</td><td>${esc(fmtTime(r.event_time))}${r.offline ? ' <span class="tag off" title="Tapped offline, uploaded later">offline</span>' : ''}</td>
+        <td>${esc(r.name)}</td><td>${esc(r.staff_code)}</td><td><span class="tag ${r.type}">${r.type}</span></td><td>${esc(r.site)}</td><td style="max-width:260px;white-space:pre-wrap">${esc(r.remarks)}</td>
+        <td>${r.address ? `<b>${esc(r.address)}</b><br>` : ''}<a href="https://www.google.com/maps?q=${r.lat},${r.lng}" target="_blank" rel="noopener">${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}</a>${r.accuracy != null ? ` <span class="muted">±${Math.round(r.accuracy)}m</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">No records for this selection.</td></tr>'}</table>`;
+    } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  };
+  f_go.onclick = load; f_csv.onclick = () => location.href = '/api/admin/attendance?format=csv&' + qs(); f_print.onclick = () => window.print();
+  load();
+}
+
+async function viewDaily() {
+  await loadLists();
+  main().innerHTML = filterBar() + '<div id="out" class="scroll"></div>';
+  const load = async () => {
+    try {
+      const rows = await api('/api/admin/daily?' + qs());
+      out.innerHTML = printHead('Daily attendance summary') + `<table><tr><th>Date</th><th>Name</th><th>Code</th><th>Site(s)</th><th>First in</th><th>Check-in location</th><th>Last out</th><th>Check-out location</th><th>Hours</th><th>Remarks</th></tr>
+      ${rows.map((r) => `<tr><td>${esc(r.date)}</td><td>${esc(r.name)}</td><td>${esc(r.staff_code)}</td><td>${esc(r.sites)}</td><td>${esc(fmtTime(r.first_in))}</td><td style="max-width:220px">${placeLink(r.in_location)}</td>
+        <td>${r.last_out ? esc(fmtTime(r.last_out)) : '<span class="muted">no check-out</span>'}</td><td style="max-width:220px">${placeLink(r.out_location)}</td><td>${r.hours ?? ''}</td><td style="max-width:260px">${esc(r.remarks)}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No records for this selection.</td></tr>'}</table>`;
+    } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  };
+  f_go.onclick = load; f_csv.onclick = () => location.href = '/api/admin/daily?format=csv&' + qs(); f_print.onclick = () => window.print();
+  load();
+}
+
+// ---------- staff ----------
+async function viewStaff(editing) {
+  STAFF = await api('/api/admin/staff');
+  const e = editing ? STAFF.find((s) => s.id === editing) : null;
+  main().innerHTML = `<h3 style="margin-top:0">${e ? 'Edit staff member' : 'Add staff member'}</h3>
+  <form id="sf" class="row">
+    <div><label>Full name *</label><input id="s_name" value="${esc(e?.name)}" required></div>
+    <div><label>Staff code</label><input id="s_code" value="${esc(e?.staff_code)}"></div>
+    <div><label>Role</label><input id="s_role" value="${esc(e?.role)}" placeholder="Engineer, Mason, Supervisor…"></div>
+    <div><label>Phone</label><input id="s_phone" value="${esc(e?.phone)}"></div>
+    ${e ? `<div style="flex:0"><label>Active</label><select id="s_active"><option value="1">Yes</option><option value="0" ${e.active ? '' : 'selected'}>No</option></select></div>` : ''}
+    <div style="flex:0"><button class="btn">${e ? 'Save' : 'Add'}</button> ${e ? '<button type="button" class="btn sec" id="s_cancel">Cancel</button>' : ''}</div>
+  </form><div class="err" id="s_err"></div>
+  <p class="muted">Workers must enter their name exactly as listed here when they first open the app.</p>
+  <div class="scroll"><table><tr><th>Name</th><th>Code</th><th>Role</th><th>Phone</th><th>Phone app</th><th>Status</th><th></th></tr>
+  ${STAFF.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.staff_code)}</td><td>${esc(s.role)}</td><td>${esc(s.phone)}</td>
+    <td>${s.device_status ? `<span class="tag ${s.device_status}">${s.device_status}</span> <span class="muted">${esc(s.device_model)}</span>` : '<span class="muted">not registered</span>'}</td>
+    <td>${s.active ? 'Active' : '<span class="muted">Inactive</span>'}</td>
+    <td><button class="btn sec sm" data-e="${s.id}">Edit</button> <button class="btn red sm" data-d="${s.id}">Delete</button></td></tr>`).join('')}</table></div>`;
+  sf.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const body = { name: s_name.value, staff_code: s_code.value, role: s_role.value, phone: s_phone.value };
+    try {
+      if (e) { body.active = document.getElementById('s_active').value === '1'; await api('/api/admin/staff/' + e.id, { method: 'PUT', body }); }
+      else await api('/api/admin/staff', { method: 'POST', body });
+      viewStaff();
+    } catch (er) { s_err.textContent = er.message; }
+  };
+  if (e) s_cancel.onclick = () => viewStaff();
+  document.querySelectorAll('[data-e]').forEach((b) => b.onclick = () => viewStaff(Number(b.dataset.e)));
+  document.querySelectorAll('[data-d]').forEach((b) => b.onclick = async () => {
+    if (!confirm('Delete this staff member?')) return;
+    try { await api('/api/admin/staff/' + b.dataset.d, { method: 'DELETE' }); viewStaff(); } catch (er) { s_err.textContent = er.message; }
+  });
+}
+
+// ---------- devices ----------
+async function viewDevices() {
+  const rows = await api('/api/admin/devices');
+  main().innerHTML = `<p class="muted">A worker's phone must be approved here before their taps are accepted. "Reset" frees the worker to register a new phone.</p>
+  <div class="scroll"><table><tr><th>Name</th><th>Phone model</th><th>Registered</th><th>Status</th><th></th></tr>
+  ${rows.map((d) => `<tr><td>${esc(d.name)}</td><td>${esc(d.model)}</td><td>${esc(fmtDateTime(d.registered_at.replace(' ','T') + (d.registered_at.includes('Z') ? '' : 'Z')))}</td>
+    <td><span class="tag ${d.status}">${d.status}</span></td>
+    <td>${d.status === 'pending' ? `<button class="btn green sm" data-a="${d.id}">Approve</button> ` : ''}<button class="btn red sm" data-r="${d.id}">${d.status === 'pending' ? 'Reject' : 'Reset'}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No phones registered yet.</td></tr>'}</table></div>`;
+  document.querySelectorAll('[data-a]').forEach((b) => b.onclick = async () => { await api(`/api/admin/devices/${b.dataset.a}/approve`, { method: 'POST' }); viewDevices(); });
+  document.querySelectorAll('[data-r]').forEach((b) => b.onclick = async () => { if (confirm('Remove this phone registration?')) { await api('/api/admin/devices/' + b.dataset.r, { method: 'DELETE' }); viewDevices(); } });
+}
+
+// ---------- sites ----------
+async function viewSites() {
+  const { sites, unlisted } = await api('/api/admin/sites');
+  main().innerHTML = `<p class="muted">These are the sites workers can choose from in the app's drop-down. Changes reach their phones the next time they open the app.</p>
+  <form id="sitef" class="row"><div><label>New site name</label><input id="site_name" placeholder="e.g. Porur Hospital" required></div>
+    <div style="flex:0"><button class="btn">Add site</button></div></form><div class="err" id="site_err"></div>
+  ${unlisted.length ? `<div class="box" style="background:#fff3d6;padding:10px 14px;border-radius:8px;margin-bottom:14px">
+    <b>${unlisted.length} site name(s) in past records are not in the drop-down:</b> ${unlisted.map((u) => esc(u.name)).join(', ')}.
+    <button class="btn sm" id="import" style="margin-left:8px">Add them to the list</button></div>` : ''}
+  <div class="scroll"><table><tr><th>Site</th><th>Records</th><th>Last used</th><th></th></tr>
+  ${sites.map((s) => `<tr><td>${esc(s.name)}</td><td>${s.taps}</td><td>${esc(fmtDateTime(s.last_used))}</td>
+    <td><button class="btn sec sm" data-r="${s.id}" data-n="${esc(s.name)}">Rename / merge</button> <button class="btn red sm" data-x="${s.id}" data-n="${esc(s.name)}">Delete</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No sites yet. Add the first one above.</td></tr>'}</table></div>
+  <p class="muted">Deleting a site removes it from the drop-down only. Past attendance records keep their site name.</p>`;
+  sitef.onsubmit = async (e) => { e.preventDefault(); try { await api('/api/admin/sites', { method: 'POST', body: { name: site_name.value } }); viewSites(); } catch (er) { site_err.textContent = er.message; } };
+  const imp = document.getElementById('import');
+  if (imp) imp.onclick = async () => { await api('/api/admin/sites/import', { method: 'POST' }); viewSites(); };
+  document.querySelectorAll('[data-r]').forEach((b) => b.onclick = async () => {
+    const to = prompt('New name for "' + b.dataset.n + '" (use an existing site name to merge):', b.dataset.n);
+    if (!to || to.trim() === b.dataset.n) return;
+    try { await api('/api/admin/sites/' + b.dataset.r, { method: 'PUT', body: { name: to } }); viewSites(); } catch (er) { alert(er.message); }
+  });
+  document.querySelectorAll('[data-x]').forEach((b) => b.onclick = async () => {
+    if (!confirm('Delete "' + b.dataset.n + '"? It will disappear from the drop-down on workers\' phones.')) return;
+    await api('/api/admin/sites/' + b.dataset.x, { method: 'DELETE' }); viewSites();
+  });
+}
+
+// ---------- reports ----------
+let REP = { type: 'month', month: null, from: null };
+async function viewReports() {
+  const t = today();
+  REP.month = REP.month || t.slice(0, 7); REP.from = REP.from || t;
+  main().innerHTML = `<div class="filters">
+    <div><label>Report</label><select id="r_type"><option value="month">Monthly</option><option value="week">Weekly (Mon to Sun)</option></select></div>
+    <div id="r_m"><label>Month</label><input type="month" id="r_month" value="${REP.month}"></div>
+    <div id="r_w"><label>Any date in the week</label><input type="date" id="r_from" value="${REP.from}"></div>
+    <button class="btn" id="r_go">Show</button><button class="btn sec" id="r_csv">Download CSV</button><button class="btn sec" id="r_print">Print</button></div>
+  <div id="out" class="scroll"></div>`;
+  r_type.value = REP.type;
+  const sync = () => { r_m.style.display = r_type.value === 'month' ? '' : 'none'; r_w.style.display = r_type.value === 'week' ? '' : 'none'; };
+  const q = () => { REP = { type: r_type.value, month: r_month.value, from: r_from.value }; return new URLSearchParams(REP.type === 'month' ? { type: 'month', month: REP.month } : { type: 'week', from: REP.from }); };
+  const load = async () => {
+    try {
+      const r = await api('/api/admin/report?' + q());
+      const dn = (d) => d.slice(8);
+      const wd = (d) => 'SMTWTFS'[new Date(d + 'T00:00:00Z').getUTCDay()];
+      out.innerHTML = `<div class="printhead"><img src="/logo-dark.png" alt="Skydome Designs"><h2>${r.title}</h2><div>${esc(r.from)} to ${esc(r.to)} &middot; Printed ${esc(fmtDateTime(new Date().toISOString()))}</div></div>
+      <p class="muted">${r.days_in_period} days in this period, ${r.sundays} Sunday(s). Sundays and public holidays count as present automatically. A check-in with no check-out is a full day; checking out before 1 pm is a half day (counts 0.5 present and 0.5 absent). Days before a person was added, and days after today, are not counted.</p>
+      <table><tr><th>Name</th><th>Code</th><th>Days in period</th><th>Sundays</th><th>Holidays</th><th>Days worked</th><th>Half days</th><th>Days absent</th><th>Total present</th><th>No check-out</th></tr>
+      ${r.rows.map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.staff_code)}</td><td>${x.days_in_period}</td><td>${x.sundays}</td><td>${x.holidays}</td>
+        <td><b>${x.worked}</b>${x.worked_on_off_days ? ` <span class="muted" title="Also attended on a Sunday or holiday">(+${x.worked_on_off_days} off-day)</span>` : ''}</td>
+        <td>${x.half_days || ''}</td><td>${x.absent ? `<b style="color:var(--bad)">${x.absent}</b>` : 0}</td><td>${x.present_total}</td><td>${x.no_checkout || ''}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No staff to report for this period.</td></tr>'}</table>
+      ${r.holidays.length ? `<p class="muted">Public holidays: ${r.holidays.map((h) => esc(h.date.slice(5) + ' ' + h.name)).join('; ')}</p>` : ''}
+      <h3>Day-by-day</h3><p class="muted">P = worked, h = half day, S = Sunday (auto), H = holiday (auto), A = absent, - = not counted</p>
+      <table style="font-size:12px"><tr><th>Name</th>${r.days.map((d) => `<th title="${d}" style="padding:4px 3px;text-align:center">${dn(d)}<br>${wd(d)}</th>`).join('')}</tr>
+      ${r.rows.map((x) => `<tr><td style="white-space:nowrap">${esc(x.name)}</td>${x.cells.map((c) => `<td style="padding:4px 3px;text-align:center;${c === 'A' ? 'background:#fdeaea;color:var(--bad);font-weight:700' : c === 'P' ? 'color:var(--ok);font-weight:600' : c === 'h' ? 'color:var(--warn);font-weight:600' : c === '-' ? 'color:#bbb' : 'color:var(--muted)'}">${c}</td>`).join('')}</tr>`).join('')}</table>`;
+    } catch (er) { out.innerHTML = `<div class="err">${esc(er.message)}</div>`; }
+  };
+  r_type.onchange = sync; sync();
+  r_go.onclick = load; r_print.onclick = () => window.print();
+  r_csv.onclick = () => { window.location = '/api/admin/report?format=csv&' + q(); };
+  load();
+}
+
+// ---------- holidays ----------
+let HYEAR = null;
+async function viewHolidays() {
+  HYEAR = HYEAR || today().slice(0, 4);
+  const list = await api('/api/admin/holidays?year=' + HYEAR);
+  main().innerHTML = `<p class="muted">Public holidays count as present in the weekly and monthly reports, like Sundays. The 2026 list is the Tamil Nadu Government list. Add the next year's list when the government announces it (dates of Ramzan, Bakrid, Muharram and similar can change with the moon).</p>
+  <div class="row"><div style="flex:0"><label>Year</label><input type="number" id="h_year" value="${HYEAR}" style="width:90px"></div></div>
+  <form id="hf" class="row"><div style="flex:0"><label>Date</label><input type="date" id="h_date" required></div><div><label>Holiday name</label><input id="h_name" placeholder="e.g. Pongal" required></div>
+  <div style="flex:0"><button class="btn">Add holiday</button></div></form><div class="err" id="h_err"></div>
+  <div class="scroll"><table><tr><th>Date</th><th>Day</th><th>Holiday</th><th></th></tr>
+  ${list.map((h) => `<tr><td>${esc(h.date)}</td><td>${new Date(h.date + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' })}${new Date(h.date + 'T00:00:00Z').getUTCDay() === 0 ? ' <span class="muted">(Sunday)</span>' : ''}</td><td>${esc(h.name)}</td>
+    <td><button class="btn red sm" data-x="${h.date}" data-n="${esc(h.name)}">Delete</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No holidays listed for this year.</td></tr>'}</table></div>`;
+  h_year.onchange = () => { HYEAR = h_year.value; viewHolidays(); };
+  hf.onsubmit = async (e) => { e.preventDefault(); try { await api('/api/admin/holidays', { method: 'POST', body: { date: h_date.value, name: h_name.value } }); HYEAR = h_date.value.slice(0, 4); viewHolidays(); } catch (er) { h_err.textContent = er.message; } };
+  document.querySelectorAll('[data-x]').forEach((b) => b.onclick = async () => {
+    if (!confirm('Delete "' + b.dataset.n + '" (' + b.dataset.x + ')?')) return;
+    await api('/api/admin/holidays/' + b.dataset.x, { method: 'DELETE' }); viewHolidays();
+  });
+}
+
+// ---------- settings ----------
+async function viewSettings() {
+  const admins = await api('/api/admin/admins');
+  main().innerHTML = `<h3 style="margin-top:0">Change my password</h3>
+  <form id="pf" class="row"><div><label>Current password</label><input type="password" id="pw_c"></div><div><label>New password (8+ chars)</label><input type="password" id="pw_n"></div>
+  <div style="flex:0"><button class="btn">Change</button></div></form><div id="pw_msg"></div>
+  <h3>Admin users</h3>
+  <form id="af" class="row"><div><label>Username</label><input id="a_u"></div><div><label>Password (8+ chars)</label><input type="password" id="a_p"></div>
+  <div style="flex:0"><button class="btn">Add admin</button></div></form><div class="err" id="a_err"></div>
+  <table><tr><th>Username</th><th></th></tr>${admins.map((a) => `<tr><td>${esc(a.username)}</td><td>${a.username === ME ? '<span class="muted">you</span>' : `<button class="btn red sm" data-x="${a.id}">Remove</button>`}</td></tr>`).join('')}</table>`;
+  pf.onsubmit = async (e) => { e.preventDefault(); try { await api('/api/admin/password', { method: 'POST', body: { current: pw_c.value, newPassword: pw_n.value } }); pw_msg.innerHTML = '<span style="color:var(--ok)">Password changed.</span>'; pf.reset(); } catch (er) { pw_msg.innerHTML = `<span class="err">${esc(er.message)}</span>`; } };
+  af.onsubmit = async (e) => { e.preventDefault(); try { await api('/api/admin/admins', { method: 'POST', body: { username: a_u.value, password: a_p.value } }); viewSettings(); } catch (er) { a_err.textContent = er.message; } };
+  document.querySelectorAll('[data-x]').forEach((b) => b.onclick = async () => { if (confirm('Remove this admin?')) { await api('/api/admin/admins/' + b.dataset.x, { method: 'DELETE' }); viewSettings(); } });
+}
+
+async function boot() {
+  try { const me = await api('/api/admin/me'); ME = me.username; TZ = me.tz; shell(); }
+  catch { renderLogin(); }
+}
+boot();
+</script>
+</body>
+</html>

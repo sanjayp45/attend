@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Skydome Attendance</title>
+<meta name="theme-color" content="#0b5fa5">
+<link rel="manifest" href="/app/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/app/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Attendance">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+  :root { --brand:#0b5fa5; --green:#1a7f45; --red:#c0392b; --ink:#1b2430; --muted:#6b7684; --line:#dde2e8; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; background:#fff; color:var(--ink); font:16px/1.45 -apple-system,system-ui,Segoe UI,Roboto,sans-serif; }
+  header { background:var(--brand); padding:calc(env(safe-area-inset-top) + 14px) 20px 14px; text-align:center; }
+  header img { height:46px; display:block; margin:0 auto; }
+  header .hello { color:#fff; font-weight:600; font-size:18px; margin-top:8px; }
+  main { padding:20px; max-width:480px; margin:0 auto; padding-bottom:calc(env(safe-area-inset-bottom) + 30px); }
+  h1 { font-size:24px; margin:4px 0 6px; }
+  .muted { color:var(--muted); }
+  label { display:block; font-size:13px; color:var(--muted); margin:14px 0 4px; }
+  input, select, textarea { width:100%; font:inherit; font-size:18px; padding:13px 14px; border:1.5px solid var(--line); border-radius:10px; background:#fff; color:var(--ink); }
+  select { appearance:none; -webkit-appearance:none; padding-right:40px; background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='10' viewBox='0 0 16 10'><path d='M1 1l7 7 7-7' fill='none' stroke='%236b7684' stroke-width='2'/></svg>"); background-repeat:no-repeat; background-position:right 14px center; }
+  textarea { resize:none; font-size:16px; }
+  input:focus, select:focus, textarea:focus { outline:none; border-color:var(--brand); }
+  .chips { display:flex; gap:8px; overflow-x:auto; padding:8px 0 2px; }
+  .chip { flex:0 0 auto; padding:7px 14px; border:1.5px solid var(--brand); color:var(--brand); background:#fff; border-radius:20px; font:inherit; font-size:15px; }
+  button.big { width:100%; border:0; border-radius:14px; color:#fff; font:inherit; font-weight:700; font-size:26px; height:96px; margin-top:16px; letter-spacing:.02em; }
+  button.big.in { background:var(--green); }
+  button.big.out { background:var(--red); }
+  button.big:disabled { background:#d5dae0; color:#8a94a1; }
+  button.go { width:100%; border:0; border-radius:12px; background:var(--brand); color:#fff; font:inherit; font-weight:600; font-size:18px; height:54px; margin-top:20px; }
+  button.go:disabled { background:#b9c6d4; }
+  button.link { background:none; border:0; color:var(--brand); font:inherit; padding:12px 0; text-decoration:underline; }
+  .msg { margin-top:14px; } .msg.err { color:var(--red); } .msg.ok { color:var(--green); } .msg.warn { color:#b7791f; }
+  .box { background:#eef4fa; border-radius:12px; padding:14px 16px; margin-top:16px; }
+  .box ol { margin:8px 0 0; padding-left:22px; } .box li { margin:6px 0; }
+  .spin { display:inline-block; width:18px; height:18px; border:3px solid #cfd8e3; border-top-color:var(--brand); border-radius:50%; animation:r 1s linear infinite; vertical-align:-3px; margin-right:6px; }
+  @keyframes r { to { transform:rotate(360deg); } }
+  .hide { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <img src="/logo-white.png" alt="Skydome Designs">
+  <div class="hello hide" id="hello"></div>
+</header>
+<main id="main"></main>
+
+<script>
+(function () {
+  // ---------- tiny helpers ----------
+  const $ = (id) => document.getElementById(id);
+  const main = $('main');
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  const ls = {
+    get(k, d = null) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+    del(k) { try { localStorage.removeItem(k); } catch {} },
+  };
+  const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+  const todayStr = () => new Date().toLocaleDateString('en-CA');
+  const fmtTime = (iso) => iso ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+
+  async function api(method, path, body) {
+    const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch {}
+    return { code: r.status, ok: r.ok, json, text };
+  }
+  const errOf = (r) => (r.json && r.json.error) || ('Server error (' + r.code + ')');
+
+  // ---------- stored state ----------
+  const state = {
+    get deviceId() { let d = ls.get('deviceId'); if (!d) { d = 'web-' + uuid(); ls.set('deviceId', d); } return d; },
+    get name() { return ls.get('name'); }, set name(v) { v ? ls.set('name', v) : ls.del('name'); },
+    get approved() { return ls.get('approved') === '1'; }, set approved(v) { ls.set('approved', v ? '1' : '0'); },
+    get site() { return ls.get('site', ''); }, set site(v) { ls.set('site', v); },
+    get remarks() { return ls.get('remarks', ''); }, set remarks(v) { ls.set('remarks', v); },
+    get sites() { try { return JSON.parse(ls.get('sites', '[]')); } catch { return []; } }, set sites(v) { ls.set('sites', JSON.stringify(v)); },
+    day() { try { const d = JSON.parse(ls.get('day', '{}')); return d.date === todayStr() ? d : { date: todayStr(), in: null, out: null }; } catch { return { date: todayStr(), in: null, out: null }; } },
+    setDay(i, o) { ls.set('day', JSON.stringify({ date: todayStr(), in: i, out: o })); },
+    mark(type, iso) { const d = this.day(); type === 'IN' ? this.setDay(iso, d.out) : this.setDay(d.in, iso); },
+    queue() { try { return JSON.parse(ls.get('queue', '[]')); } catch { return []; } },
+    setQueue(q) { ls.set('queue', JSON.stringify(q)); },
+  };
+
+  let screen = 'loading', message = '', messageKind = 'err', busy = false, busyText = '';
+
+  function setHello() {
+    const h = $('hello');
+    if (screen === 'home' && state.name) { h.textContent = 'Hello, ' + state.name; h.classList.remove('hide'); } else h.classList.add('hide');
+  }
+
+  // ---------- offline upload queue ----------
+  let flushing = false;
+  async function flush() {
+    if (flushing) return; flushing = true;
+    try {
+      let q = state.queue();
+      while (q.length) {
+        let r;
+        try { r = await api('POST', '/api/attendance', q[0]); } catch { break; }       // still offline
+        if (r.ok || !(r.code === 403 || r.code === 429 || r.code >= 500)) { q = state.queue().filter((x) => x.clientId !== q[0].clientId); state.setQueue(q); }
+        else break;                                                                      // try again later
+      }
+    } finally { flushing = false; render(); }
+  }
+
+  // ---------- site list (drop-down), kept on the phone so it works offline ----------
+  async function loadSites() {
+    try {
+      const r = await api('GET', '/api/sites');
+      if (!r.ok) return;
+      const list = JSON.parse(r.text);
+      state.sites = list;
+      if (state.site && !list.some((s) => s.toLowerCase() === state.site.toLowerCase())) state.site = ''; // site was removed by admin
+    } catch {}
+  }
+
+  // ---------- server status ----------
+  async function refresh() {
+    if (!state.name) { screen = 'register'; return render(); }
+    try {
+      const r = await api('GET', '/api/device/status?deviceId=' + encodeURIComponent(state.deviceId));
+      if (r.code === 404) { state.name = null; state.approved = false; screen = 'register'; }
+      else if (r.ok && r.json) {
+        const st = r.json.status;
+        if (st === 'approved') {
+          state.approved = true;
+          const t = r.json.today || {}; const local = state.day();
+          state.setDay(t.in || local.in, t.out || local.out);
+          await loadSites();
+          if (!state.site && t.site && state.sites.some((s) => s.toLowerCase() === t.site.toLowerCase())) state.site = t.site;
+          screen = 'home';
+        } else if (st === 'pending') { state.approved = false; screen = 'pending'; }
+        else screen = 'disabled';
+      } else screen = state.approved ? 'home' : 'pending';
+    } catch {
+      screen = state.approved ? 'home' : 'pending';
+      if (!state.approved) { message = "Can't reach the server. Check your internet and try again."; messageKind = 'err'; }
+    }
+    render();
+    if (state.queue().length) flush();
+  }
+
+  // ---------- GPS ----------
+  function getPosition() {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) return reject({ code: 0 });
+      navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+    });
+  }
+
+  // ---------- tap ----------
+  async function tap(type) {
+    if (busy) return;
+    const siteEl = $('site'), remEl = $('remarks');
+    const site = (siteEl ? siteEl.value : state.site).trim();
+    const remarks = (remEl ? remEl.value : state.remarks).trim();
+    if (!site) { message = 'Please choose a SITE from the list first.'; messageKind = 'err'; return render(); }
+    busy = true; busyText = 'Getting GPS location…'; message = ''; render();
+    let pos;
+    try { pos = await getPosition(); }
+    catch (e) {
+      busy = false; messageKind = 'err';
+      message = e && e.code === 1
+        ? 'Location is blocked. ' + (isIOS ? 'Go to Settings > Privacy & Security > Location Services > Safari Websites (or this app) and choose "While Using".' : 'Allow Location for this site in your browser settings.') + ' Then try again.'
+        : 'Could not get your GPS location. Turn on Location (GPS) and try again.';
+      return render();
+    }
+    state.site = site;
+    const now = new Date().toISOString();
+    const body = { deviceId: state.deviceId, clientId: uuid(), type, site, remarks, lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy, clientTime: now };
+    const label = type === 'IN' ? 'Checked in' : 'Checked out';
+    const saveOffline = () => {
+      body.offline = true; state.setQueue([...state.queue(), body]); state.mark(type, now); state.remarks = '';
+      message = label + '. No signal, so it is saved on your phone and will upload when you next open this page with internet.'; messageKind = 'ok';
+    };
+    try {
+      const r = await api('POST', '/api/attendance', body);
+      if (r.ok) { const t = (r.json && r.json.time) || now; state.mark(type, t); state.remarks = ''; message = label + ' at ' + fmtTime(t); messageKind = 'ok'; }
+      else if (r.code >= 500 || r.code === 429) saveOffline();
+      else { message = errOf(r); messageKind = 'err'; busy = false; render(); if ([403, 404, 409].includes(r.code)) refresh(); return; }
+    } catch { saveOffline(); }
+    busy = false; render();
+  }
+
+  // ---------- screens ----------
+  function installBox() {
+    if (standalone) return '';
+    if (isIOS) return `<div class="box"><b>First, add this to your Home Screen</b>
+      <ol><li>Tap the <b>Share</b> button (square with an arrow) at the bottom of Safari.</li>
+      <li>Scroll down and tap <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+      <li>Close Safari and open <b>Attendance</b> from your Home Screen.</li></ol></div>`;
+    return `<div class="box"><b>Tip:</b> tap the browser menu (⋮) and choose <b>Install app</b> or <b>Add to Home screen</b>, then open it from your Home Screen.</div>`;
+  }
+
+  function renderRegister() {
+    // On iPhone the Home Screen app keeps its own storage, so register there, not in the Safari tab.
+    const blocked = isIOS && !standalone && ls.get('allowBrowser') !== '1';
+    main.innerHTML = blocked
+      ? `<h1>Welcome</h1><p class="muted">On iPhone, please install this page on your Home Screen before you register. Otherwise your phone may forget who you are.</p>${installBox()}
+         <button class="link" id="skip">I can't install it, continue in the browser</button>`
+      : `<h1>Welcome</h1><p class="muted">Enter your name once. You won't be asked again on this phone.</p>
+         <label for="nm">Your name</label><input id="nm" autocomplete="name" autocapitalize="words" value="">
+         <div class="chips" id="sugg"></div>
+         <div class="msg ${messageKind}" id="msg">${esc(message)}</div>
+         <button class="go" id="reg" disabled>Continue</button>${installBox()}`;
+    if (blocked) { $('skip').onclick = () => { ls.set('allowBrowser', '1'); render(); }; return; }
+    const nm = $('nm'), reg = $('reg'); let timer;
+    nm.oninput = () => {
+      reg.disabled = !nm.value.trim(); message = ''; $('msg').textContent = '';
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const q = nm.value.trim(); if (!q) { $('sugg').innerHTML = ''; return; }
+        try {
+          const r = await api('GET', '/api/staff/search?q=' + encodeURIComponent(q));
+          if (r.ok) { const list = JSON.parse(r.text).filter((s) => s.toLowerCase() !== q.toLowerCase());
+            $('sugg').innerHTML = list.map((s) => `<button class="chip" type="button">${esc(s)}</button>`).join('');
+            $('sugg').querySelectorAll('.chip').forEach((b) => b.onclick = () => { nm.value = b.textContent; nm.oninput(); }); }
+        } catch {}
+      }, 250);
+    };
+    reg.onclick = async () => {
+      reg.disabled = true; reg.textContent = 'Please wait…';
+      try {
+        const r = await api('POST', '/api/device/register', { name: nm.value.trim(), deviceId: state.deviceId, model: 'Web app (' + (isIOS ? 'iPhone/iPad' : /android/i.test(navigator.userAgent) ? 'Android' : 'browser') + ')' });
+        if (r.ok) { state.name = (r.json && r.json.name) || nm.value.trim(); state.approved = r.json && r.json.status === 'approved'; message = ''; return refresh(); }
+        message = errOf(r); messageKind = 'err';
+      } catch { message = "Can't reach the server. Check your internet connection and try again."; messageKind = 'err'; }
+      $('msg').className = 'msg err'; $('msg').textContent = message; reg.disabled = false; reg.textContent = 'Continue';
+    };
+  }
+
+  function renderPending() {
+    main.innerHTML = `<h1>Waiting for approval</h1><p>Your phone is registered as <b>${esc(state.name)}</b>. Ask your admin to approve it, then tap the button below.</p>
+      <div class="msg ${messageKind}">${esc(message)}</div><button class="go" id="again">Check again</button>`;
+    $('again').onclick = () => { message = ''; refresh(); };
+  }
+
+  function renderHome() {
+    const d = state.day(), inT = d.in, outT = d.out, q = state.queue().length;
+    const canIn = !inT, canOut = !!inT && !outT;
+    const dateTxt = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    main.innerHTML = `<div class="muted">${esc(dateTxt)}</div>
+      <label for="site" style="margin-top:16px">SITE</label>
+      <select id="site"><option value="">Select site…</option>${state.sites.map((s) => `<option value="${esc(s)}" ${s.toLowerCase() === state.site.toLowerCase() ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+      ${state.sites.length ? '' : '<div class="msg warn">No sites available yet. Ask your admin to add sites, then reopen this page.</div>'}
+      <label for="remarks">Remarks (optional)</label>
+      <textarea id="remarks" rows="3" maxlength="500" placeholder="Update, reason for being on site, or why you're leaving early">${esc(state.remarks)}</textarea>
+      <button class="big in" id="bin" ${canIn && !busy ? '' : 'disabled'}>CHECK IN</button>
+      <button class="big out" id="bout" ${canOut && !busy ? '' : 'disabled'}>CHECK OUT</button>
+      <div style="margin-top:18px">
+        ${busy ? `<div><span class="spin"></span>${esc(busyText)}</div>` : ''}
+        ${inT ? `<div>Checked in: ${esc(fmtTime(inT))}</div>` : ''}${outT ? `<div>Checked out: ${esc(fmtTime(outT))}</div>` : ''}
+        ${inT && outT ? '<div class="msg ok"><b>Done for today. See you tomorrow!</b></div>' : !inT ? '<div class="muted">Check Out unlocks after you Check In.</div>' : ''}
+        ${message ? `<div class="msg ${messageKind}">${esc(message)}</div>` : ''}
+        ${q ? `<div class="msg warn">${q} tap(s) waiting to upload (no signal)</div>` : ''}
+      </div>${installBox()}`;
+    $('bin').onclick = () => tap('IN'); $('bout').onclick = () => tap('OUT');
+    $('site').onchange = () => { state.site = $('site').value; };
+    $('remarks').oninput = () => { state.remarks = $('remarks').value; };
+  }
+
+  function render() {
+    setHello();
+    if (screen === 'loading') main.innerHTML = '<p style="text-align:center;padding:40px"><span class="spin"></span></p>';
+    else if (screen === 'register') renderRegister();
+    else if (screen === 'pending') renderPending();
+    else if (screen === 'disabled') main.innerHTML = '<h1 style="color:var(--red)">Account disabled</h1><p>Your account has been turned off. Please contact your admin.</p>';
+    else renderHome();
+  }
+
+  // ---------- start ----------
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/app/sw.js', { scope: '/app/' }).catch(() => {});
+  render();
+  refresh();
+  window.addEventListener('online', () => { flush(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !busy) refresh(); });
+})();
+</script>
+</body>
+</html>
